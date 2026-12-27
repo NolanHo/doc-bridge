@@ -35,15 +35,17 @@ func Tools() []ToolDef {
 	return []ToolDef{
 		{
 			Name:        "doc_search",
-			Description: "List containers (SiYuan notebooks / Feishu wiki spaces) or search docs/blocks by keyword.",
+			Description: "List containers (notebooks/wiki spaces/drive), list a file/doc name index (kind=index, supports Feishu my_library/drive/wiki & SiYuan notebooks), or search docs/blocks by keyword.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"backend":   backendProp,
-					"kind":      map[string]any{"type": "string", "enum": []string{"containers", "docs", "blocks"}, "description": "containers: list notebooks/spaces; docs: search documents; blocks: search block content."},
+					"kind":      map[string]any{"type": "string", "enum": []string{"containers", "index", "docs", "blocks"}, "description": "containers: list notebooks/spaces; index: list document/folder name tree; docs/blocks: keyword search."},
 					"query":     map[string]any{"type": "string", "description": "Search keyword (required for docs/blocks)."},
-					"container": map[string]any{"type": "string", "description": "Optional notebook/space filter."},
-					"limit":     map[string]any{"type": "integer", "description": "Max results (default 15, max 50)."},
+					"container": map[string]any{"type": "string", "description": "Container filter (SiYuan notebook; Feishu: my_library, drive, space_id, or folder_token)."},
+					"parent_id": map[string]any{"type": "string", "description": "Optional parent node/folder token (Feishu) or hPath prefix (SiYuan) for kind=index."},
+					"depth":     map[string]any{"type": "integer", "description": "Tree depth for kind=index (1=direct children, max 5)."},
+					"limit":     map[string]any{"type": "integer", "description": "Max results (default 15 for search, 100 for index)."},
 				},
 				"required": []string{"kind"},
 			},
@@ -116,15 +118,22 @@ func Tools() []ToolDef {
 		},
 		{
 			Name:        "doc_pull",
-			Description: "Export a remote document to Markdown, or diff a local Markdown file against remote without modifying either side.",
+			Description: "Reverse Mode A: pull/export a remote SiYuan or Feishu doc (by ID or URL) to local Markdown with reverse-CAS protection, optional asset download, and --track bidirectional baseline; or diff against a local file.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"backend":     backendProp,
-					"doc_id":      map[string]any{"type": "string", "description": "Remote document ID."},
-					"file_path":   map[string]any{"type": "string", "description": "Optional local Markdown file to diff against."},
-					"container":   map[string]any{"type": "string", "description": "Optional container ID/name when diffing without doc_id."},
-					"target_path": map[string]any{"type": "string", "description": "Optional target path/title when diffing without doc_id."},
+					"backend":          backendProp,
+					"doc_id":           map[string]any{"type": "string", "description": "Remote document ID (or Feishu /docx/, /wiki/ URL)."},
+					"out_path":         map[string]any{"type": "string", "description": "Local Markdown destination path (enables reverse-CAS protection)."},
+					"download_assets":  map[string]any{"type": "boolean", "description": "Download referenced remote images/media locally and rewrite links."},
+					"assets_dir":       map[string]any{"type": "string", "description": "Optional local directory for downloaded assets."},
+					"track":            map[string]any{"type": "boolean", "description": "Stamp bidirectional CAS baseline so subsequent doc_sync pushes cleanly."},
+					"with_frontmatter": map[string]any{"type": "boolean", "description": "Prepend YAML frontmatter (title, source_backend, source_doc_id)."},
+					"force":            map[string]any{"type": "boolean", "description": "Override local reverse-CAS conflict check."},
+					"dry_run":          map[string]any{"type": "boolean", "description": "Preview reverse-CAS state and diff without writing."},
+					"file_path":        map[string]any{"type": "string", "description": "Diff-only mode: compare this local Markdown file against remote without writing."},
+					"container":        map[string]any{"type": "string", "description": "Optional container ID/name for diff-only mode."},
+					"target_path":      map[string]any{"type": "string", "description": "Optional target path/title for diff-only mode."},
 				},
 			},
 		},
@@ -290,8 +299,17 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 
 	switch name {
 	case "doc_search":
+		kind := getStr(args, "kind")
+		if kind == "index" {
+			return b.ListDocs(ctx, backend.ListRequest{
+				Container: getStr(args, "container"),
+				ParentID:  getStr(args, "parent_id"),
+				Depth:     getInt(args, "depth"),
+				Limit:     getInt(args, "limit"),
+			})
+		}
 		return b.Search(ctx, backend.SearchRequest{
-			Kind:      getStr(args, "kind"),
+			Kind:      kind,
 			Query:     getStr(args, "query"),
 			Container: getStr(args, "container"),
 			Limit:     getInt(args, "limit"),
@@ -326,7 +344,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 			SyncTags:   true,
 		})
 	case "doc_pull":
-		if fp := getStr(args, "file_path"); fp != "" {
+		if fp := getStr(args, "file_path"); fp != "" && getStr(args, "out_path") == "" {
 			return b.DiffMarkdown(ctx, backend.DiffRequest{
 				FilePath:   fp,
 				Container:  getStr(args, "container"),
@@ -336,9 +354,18 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		}
 		docID := getStr(args, "doc_id")
 		if docID == "" {
-			return nil, fmt.Errorf("doc_id is required when file_path is not provided")
+			return nil, fmt.Errorf("doc_id is required for doc_pull")
 		}
-		return b.Read(ctx, docID, "markdown")
+		return b.PullMarkdown(ctx, backend.PullRequest{
+			DocID:           docID,
+			OutPath:         getStr(args, "out_path"),
+			AssetsDir:       getStr(args, "assets_dir"),
+			DownloadAssets:  getBool(args, "download_assets"),
+			Track:           getBool(args, "track"),
+			WithFrontmatter: getBool(args, "with_frontmatter"),
+			Force:           getBool(args, "force"),
+			DryRun:          getBool(args, "dry_run"),
+		})
 	case "doc_attrs":
 		attrs := map[string]string{}
 		if m, ok := args["attrs"].(map[string]any); ok {

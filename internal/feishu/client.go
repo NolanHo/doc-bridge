@@ -417,6 +417,109 @@ func (c *Client) DeleteDoc(ctx context.Context, docToken string) error {
 	return nil
 }
 
+type DriveFile struct {
+	Token        string `json:"token"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	ParentToken  string `json:"parent_token"`
+	URL          string `json:"url"`
+	CreatedTime  string `json:"created_time"`
+	ModifiedTime string `json:"modified_time"`
+}
+
+func (c *Client) ListDriveFiles(ctx context.Context, folderToken string, pageSize int) ([]DriveFile, bool, error) {
+	if pageSize <= 0 {
+		pageSize = 100
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	args := []string{"drive", "files", "list", "--as", c.Identity, "--page-size", strconv.Itoa(pageSize)}
+	if strings.TrimSpace(folderToken) != "" {
+		args = append(args, "--folder-token", folderToken)
+	}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Files   []DriveFile `json:"files"`
+			HasMore bool        `json:"has_more"`
+		} `json:"data"`
+		Error any `json:"error"`
+	}
+	if err := c.runJSON(ctx, "", &env, args...); err != nil {
+		return nil, false, err
+	}
+	if !env.OK {
+		return nil, false, fmt.Errorf("feishu drive files list failed: %v", env.Error)
+	}
+	return env.Data.Files, env.Data.HasMore, nil
+}
+
+type WikiNode struct {
+	SpaceID         string `json:"space_id"`
+	NodeToken       string `json:"node_token"`
+	ObjToken        string `json:"obj_token"`
+	ObjType         string `json:"obj_type"`
+	ParentNodeToken string `json:"parent_node_token"`
+	NodeType        string `json:"node_type"`
+	Title           string `json:"title"`
+	HasChild        bool   `json:"has_child"`
+}
+
+func (c *Client) ListWikiNodes(ctx context.Context, spaceID, parentNodeToken string, pageSize int) ([]WikiNode, bool, error) {
+	if spaceID == "" {
+		spaceID = "my_library"
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	args := []string{"wiki", "+node-list", "--as", c.Identity, "--space-id", spaceID, "--page-size", strconv.Itoa(pageSize), "--json"}
+	if strings.TrimSpace(parentNodeToken) != "" {
+		args = append(args, "--parent-node-token", parentNodeToken)
+	}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Nodes   []WikiNode `json:"nodes"`
+			HasMore bool       `json:"has_more"`
+		} `json:"data"`
+		Error any `json:"error"`
+	}
+	if err := c.runJSON(ctx, "", &env, args...); err != nil {
+		return nil, false, err
+	}
+	if !env.OK {
+		return nil, false, fmt.Errorf("feishu wiki +node-list failed: %v", env.Error)
+	}
+	return env.Data.Nodes, env.Data.HasMore, nil
+}
+
+func (c *Client) DownloadMedia(ctx context.Context, token, mediaType, outPath string) (string, error) {
+	if mediaType == "" {
+		mediaType = "media"
+	}
+	args := []string{"docs", "+media-download", "--as", c.Identity, "--token", token, "--type", mediaType, "--output", outPath, "--overwrite", "--json"}
+	var env struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			SavedPath string `json:"saved_path"`
+			Path      string `json:"path"`
+			FilePath  string `json:"file_path"`
+		} `json:"data"`
+		Error any `json:"error"`
+	}
+	if err := c.runJSON(ctx, "", &env, args...); err != nil {
+		return "", err
+	}
+	if !env.OK {
+		return "", fmt.Errorf("feishu docs +media-download failed: %v", env.Error)
+	}
+	return firstNonEmpty(env.Data.SavedPath, env.Data.Path, env.Data.FilePath, outPath), nil
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {

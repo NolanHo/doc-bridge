@@ -67,7 +67,8 @@ func (b *Backend) ListContainers(ctx context.Context, includeClosed bool) ([]bac
 		return nil, err
 	}
 	out := []backend.Container{
-		{ID: "my_library", Name: "My Library (Personal Drive Root)", Type: "drive_root"},
+		{ID: "my_library", Name: "My Library (Personal Wiki Library)", Type: "wiki_personal"},
+		{ID: "drive", Name: "My Space (Personal Drive Root)", Type: "drive_root"},
 	}
 	for _, sp := range spaces {
 		out = append(out, backend.Container{

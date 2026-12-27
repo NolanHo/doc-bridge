@@ -61,6 +61,13 @@ func (f *fakeKernel) handler() http.Handler {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "msg": "", "data": data})
 		}
 
+		if r.URL.Path == "/api/file/getFile" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_, _ = w.Write([]byte("\x89PNGdownloaded-bytes"))
+			return
+		}
+
 		if r.URL.Path == "/api/asset/upload" {
 			_ = r.ParseMultipartForm(10 << 20)
 			files := r.MultipartForm.File["file[]"]
@@ -281,6 +288,31 @@ func TestSiYuanOfflineCASAndPatch(t *testing.T) {
 	if err != nil || r6.Status != "updated" || r6.Version != 4 {
 		t.Fatalf("r6 unexpected: %+v err=%v", r6, err)
 	}
+
+	// 7. Reverse Pull with --download-assets + --track + Reverse CAS protection
+	pulledPath := filepath.Join(dir, "pulled.md")
+	fk.blocks[fk.docs[r1.DocID].Children[0]].Kramdown = "Remote v5 text.\n\n![img](assets/up-pic.png)"
+	pr1, err := b.PullMarkdown(ctx, backend.PullRequest{
+		DocID: r1.DocID, OutPath: pulledPath, DownloadAssets: true, Track: true, WithFrontmatter: true,
+	})
+	if err != nil || pr1.Status != "pulled" || !pr1.Tracked || len(pr1.DownloadedAssets) != 1 {
+		t.Fatalf("reverse pull failed: %+v err=%v", pr1, err)
+	}
+	pulledBytes, _ := os.ReadFile(pulledPath)
+	if !strings.Contains(string(pulledBytes), "source_backend: siyuan") || !strings.Contains(string(pulledBytes), "assets/up-pic.png") {
+		t.Fatalf("unexpected pulled content:\n%s", string(pulledBytes))
+	}
+	// Simulate local edit to pulled.md -> Reverse Pull MUST block with conflict!
+	_ = os.WriteFile(pulledPath, []byte("Local unsynced edit on pulled file.\n"), 0o600)
+	pr2, err := b.PullMarkdown(ctx, backend.PullRequest{DocID: r1.DocID, OutPath: pulledPath})
+	if err != nil || pr2.Status != "conflict" || !strings.Contains(pr2.Diff, "-Local unsynced edit") {
+		t.Fatalf("expected reverse CAS conflict, got %+v err=%v", pr2, err)
+	}
+	// Because we ran with Track=true, pushing pulled.md back to SiYuan works cleanly!
+	rBack, err := b.SyncMarkdown(ctx, backend.SyncRequest{FilePath: pulledPath, Container: "Inbox", DocID: r1.DocID})
+	if err != nil || rBack.Status != "updated" {
+		t.Fatalf("push back after tracked pull failed: %+v err=%v", rBack, err)
+	}
 }
 
 func TestLiveSiYuanE2E(t *testing.T) {
@@ -395,5 +427,19 @@ func TestLiveSiYuanE2E(t *testing.T) {
 	})
 	if err != nil || insPatch.Status != "ok" || insPatch.CASRebased == nil || insPatch.CASRebased.Version != 4 {
 		t.Fatalf("step 5 insert_after failed: %+v err=%v", insPatch, err)
+	}
+
+	// 6. Reverse Pull live E2E: pull -> download real PNG asset -> reverse CAS conflict on local edit
+	pulledPath := filepath.Join(dir, "live-pulled.md")
+	pRes, err := b.PullMarkdown(ctx, backend.PullRequest{
+		DocID: createdID, OutPath: pulledPath, DownloadAssets: true, Track: true, WithFrontmatter: true,
+	})
+	if err != nil || pRes.Status != "pulled" || !pRes.Tracked {
+		t.Fatalf("step 6 live reverse pull failed: %+v err=%v", pRes, err)
+	}
+	_ = os.WriteFile(pulledPath, []byte("Local unsynced edit.\n"), 0o600)
+	pConflict, err := b.PullMarkdown(ctx, backend.PullRequest{DocID: createdID, OutPath: pulledPath})
+	if err != nil || pConflict.Status != "conflict" {
+		t.Fatalf("step 6 expected reverse CAS conflict, got %+v err=%v", pConflict, err)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/NolanHo/doc-bridge/internal/backend"
@@ -100,6 +99,49 @@ func Run(ctx context.Context, reg *backend.Registry, args []string) int {
 					closed = " [closed]"
 				}
 				fmt.Printf("%s  %s (%s)%s\n", it.ID, it.Name, it.Type, closed)
+			}
+		}
+		return 0
+
+	case "list", "index", "ls":
+		container := fs.String("container", "", "SiYuan notebook (empty=all); Feishu: my_library (default), drive, wiki space_id, or folder_token")
+		nbAlias := fs.String("notebook", "", "Alias for --container")
+		parentID := fs.String("parent", "", "Optional parent folder/node token (Feishu) or hPath prefix (SiYuan)")
+		depth := fs.Int("depth", 1, "Tree depth (1 = direct children, up to 5)")
+		limit := fs.Int("limit", 100, "Max items (default 100, max 500)")
+		if err := fs.Parse(subArgs); err != nil {
+			return 2
+		}
+		b, err := reg.Get(*bFlag)
+		if err != nil {
+			return failErr(err)
+		}
+		res, err := b.ListDocs(ctx, backend.ListRequest{
+			Container: firstNonEmpty(*container, *nbAlias),
+			ParentID:  *parentID,
+			Depth:     *depth,
+			Limit:     *limit,
+		})
+		if err != nil {
+			return failErr(err)
+		}
+		if *asJSON {
+			emitJSON(res)
+		} else {
+			for _, it := range res.Items {
+				childMark := ""
+				if it.HasChild {
+					childMark = "/"
+				}
+				extra := "id=" + it.ID
+				if it.NodeToken != "" {
+					extra += " node=" + it.NodeToken
+				}
+				label := firstNonEmpty(it.Path, it.Name)
+				fmt.Printf("[%-8s] %s%s  (%s)\n", it.Type, label, childMark, extra)
+			}
+			if res.Truncated {
+				fmt.Fprintf(os.Stderr, "... truncated at %d items (use --limit or --parent to narrow)\n", res.Total)
 			}
 		}
 		return 0
@@ -215,33 +257,43 @@ func Run(ctx context.Context, reg *backend.Registry, args []string) int {
 		return 0
 
 	case "pull":
-		outPath := fs.String("out", "", "Write exported Markdown to file")
+		outPath := fs.String("out", "", "Write exported Markdown to local file (enables reverse CAS protection)")
+		downloadAssets := fs.Bool("download-assets", false, "Download remote images/media locally and rewrite links")
+		assetsDir := fs.String("assets-dir", "", "Local directory for downloaded assets (default: <out_dir>/assets)")
+		track := fs.Bool("track", false, "Record bidirectional CAS baseline so subsequent push tracks this file")
+		withFM := fs.Bool("with-frontmatter", false, "Prepend YAML frontmatter (title, source_backend, source_doc_id)")
+		force := fs.Bool("force", false, "Override local reverse-CAS conflict protection")
+		dryRun := fs.Bool("dry-run", false, "Preview reverse-CAS state and diff without writing")
 		if err := fs.Parse(subArgs); err != nil {
 			return 2
 		}
 		if fs.NArg() < 1 {
-			return failErr(fmt.Errorf("usage: doc-bridge pull <doc_id> [--out file.md]"))
+			return failErr(fmt.Errorf("usage: doc-bridge pull <doc_id_or_url> [--out file.md] [--download-assets] [--track]"))
 		}
 		b, err := reg.Get(*bFlag)
 		if err != nil {
 			return failErr(err)
 		}
-		res, err := b.Read(ctx, fs.Arg(0), "markdown")
+		res, err := b.PullMarkdown(ctx, backend.PullRequest{
+			DocID:           fs.Arg(0),
+			OutPath:         *outPath,
+			AssetsDir:       *assetsDir,
+			DownloadAssets:  *downloadAssets,
+			Track:           *track,
+			WithFrontmatter: *withFM,
+			Force:           *force,
+			DryRun:          *dryRun,
+		})
 		if err != nil {
 			return failErr(err)
 		}
-		if *outPath != "" {
-			if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
-				return failErr(err)
-			}
-			if err := os.WriteFile(*outPath, []byte(res.Content), 0o644); err != nil {
-				return failErr(err)
-			}
-			emitJSON(map[string]any{"written": *outPath, "doc_id": res.ID, "sha256": res.SHA256})
-		} else if *asJSON {
+		if *outPath != "" || *asJSON {
 			emitJSON(res)
 		} else {
 			fmt.Print(res.Content)
+		}
+		if res.Status == "conflict" || res.Status == "untracked" {
+			return 2
 		}
 		return 0
 
@@ -403,11 +455,12 @@ Usage:
 Commands:
   mcp          Start the ultra-slim 8-tool Stdio MCP server (supports both siyuan & feishu)
   status       Check backend connectivity and auth/version
-  containers   List notebooks (siyuan) or wiki spaces + my_library (feishu)
-  search       Search documents or blocks
+  containers   List notebooks (siyuan) or my_library / drive / wiki spaces (feishu)
+  list         List document/folder name index (Feishu my_library/drive/wiki or SiYuan notebooks)
+  search       Search documents or blocks by keyword
   push         Mode A: CAS-safe full in-place Markdown sync (exit 2 on CAS conflict)
   diff         Compare local Markdown against remote doc without writing
-  pull         Export remote document to Markdown
+  pull         Reverse Mode A: pull remote doc to local Markdown (reverse-CAS, --download-assets, --track)
   outline      Mode B: Get heading tree, child block IDs, revision_id, and CAS state
   read         Mode B: Read lossless Kramdown/XML or Markdown + SHA-256
   patch        Mode B: Surgical block patch with block/revision CAS & optional --rebase-cas

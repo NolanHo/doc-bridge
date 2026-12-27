@@ -107,6 +107,26 @@ func (f *fakeLarkRunner) Run(_ context.Context, stdin string, args ...string) ([
 				"document":             map[string]any{"revision_id": f.revision},
 			},
 		})
+	case "wiki +node-list":
+		return json.Marshal(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"has_more": false,
+				"nodes": []map[string]any{
+					{"space_id": "sp1", "node_token": "nd1", "obj_token": f.docID, "obj_type": "docx", "title": f.title, "has_child": false},
+				},
+			},
+		})
+	case "drive files":
+		return json.Marshal(map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"has_more": false,
+				"files": []map[string]any{
+					{"token": "fld1", "name": "01 Notes", "type": "folder", "url": "https://feishu.cn/drive/folder/fld1"},
+				},
+			},
+		})
 	}
 	return nil, fmt.Errorf("unexpected lark-cli call: %v", args)
 }
@@ -210,6 +230,33 @@ func TestFeishuOfflineCASAndPatch(t *testing.T) {
 	if err != nil || r6.Status != "updated" || r6.Version != 4 {
 		t.Fatalf("r6 unexpected: %+v err=%v", r6, err)
 	}
+
+	// 7. Index listing (my_library & drive) + Reverse Pull with Reverse CAS
+	idxWiki, err := b.ListDocs(ctx, backend.ListRequest{Container: "my_library", Depth: 1})
+	if err != nil || idxWiki.Total != 1 || idxWiki.Items[0].Name != "Feishu CAS Demo" {
+		t.Fatalf("my_library list unexpected: %+v err=%v", idxWiki, err)
+	}
+	idxDrive, err := b.ListDocs(ctx, backend.ListRequest{Container: "drive", Depth: 1})
+	if err != nil || idxDrive.Total != 1 || idxDrive.Items[0].Type != "folder" {
+		t.Fatalf("drive list unexpected: %+v err=%v", idxDrive, err)
+	}
+
+	pulled := filepath.Join(dir, "feishu-pulled.md")
+	pr1, err := b.PullMarkdown(ctx, backend.PullRequest{
+		DocID: r1.DocID, OutPath: pulled, Track: true, WithFrontmatter: true,
+	})
+	if err != nil || pr1.Status != "pulled" || !pr1.Tracked {
+		t.Fatalf("feishu reverse pull failed: %+v err=%v", pr1, err)
+	}
+	_ = os.WriteFile(pulled, []byte("## Goal\n\nLocal edit on pulled Feishu doc.\n"), 0o600)
+	pr2, err := b.PullMarkdown(ctx, backend.PullRequest{DocID: r1.DocID, OutPath: pulled})
+	if err != nil || pr2.Status != "conflict" {
+		t.Fatalf("expected feishu reverse CAS conflict, got %+v err=%v", pr2, err)
+	}
+	rBack, err := b.SyncMarkdown(ctx, backend.SyncRequest{FilePath: pulled, DocID: r1.DocID})
+	if err != nil || rBack.Status != "updated" {
+		t.Fatalf("feishu push back after tracked pull failed: %+v err=%v", rBack, err)
+	}
 }
 
 func TestLiveFeishuE2E(t *testing.T) {
@@ -297,5 +344,28 @@ func TestLiveFeishuE2E(t *testing.T) {
 	})
 	if err != nil || p2.Status != "ok" || p2.CASRebased == nil || p2.CASRebased.Version != 4 {
 		t.Fatalf("step 5 Feishu append failed: %+v err=%v", p2, err)
+	}
+
+	// 6. Live Index listing (my_library + drive) & Reverse Pull with --track + Reverse CAS conflict
+	libIdx, err := b.ListDocs(ctx, backend.ListRequest{Container: "my_library", Depth: 1, Limit: 10})
+	if err != nil || libIdx.Total == 0 {
+		t.Fatalf("step 6 Feishu my_library index failed: %+v err=%v", libIdx, err)
+	}
+	drvIdx, err := b.ListDocs(ctx, backend.ListRequest{Container: "drive", Depth: 1, Limit: 10})
+	if err != nil || drvIdx.Total == 0 {
+		t.Fatalf("step 6 Feishu drive index failed: %+v err=%v", drvIdx, err)
+	}
+
+	pulled := filepath.Join(dir, "live-feishu-pulled.md")
+	pr, err := b.PullMarkdown(ctx, backend.PullRequest{
+		DocID: createdDocID, OutPath: pulled, Track: true, WithFrontmatter: true,
+	})
+	if err != nil || pr.Status != "pulled" || !pr.Tracked {
+		t.Fatalf("step 6 live Feishu reverse pull failed: %+v err=%v", pr, err)
+	}
+	_ = os.WriteFile(pulled, []byte("## Section One\n\nUnsynced local edit.\n"), 0o600)
+	prConflict, err := b.PullMarkdown(ctx, backend.PullRequest{DocID: createdDocID, OutPath: pulled})
+	if err != nil || prConflict.Status != "conflict" {
+		t.Fatalf("step 6 expected live Feishu reverse CAS conflict, got %+v err=%v", prConflict, err)
 	}
 }

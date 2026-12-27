@@ -74,14 +74,19 @@ make install   # installs static binary to ~/.local/bin/doc-bridge
 export SIYUAN_API_URL="http://127.0.0.1:6806"   # or SSH tunnel e.g. http://127.0.0.1:16806
 doc-bridge status
 doc-bridge containers
+doc-bridge list --container "Inbox" --depth 2
 doc-bridge push ./notes/design.md --container "Inbox" --target-path "/Sync/Design"
+doc-bridge pull <doc_id> --out ./notes/pulled.md --download-assets --track --with-frontmatter
 doc-bridge outline <doc_id>
 doc-bridge patch update <block_id> --expected-sha <sha256> --markdown "Updated text." --rebase-cas
 
 # 2. Feishu / Lark Docs (requires authenticated `lark-cli`)
 doc-bridge --backend feishu status
 doc-bridge --backend feishu containers
+doc-bridge --backend feishu list --container my_library --depth 2   # personal Wiki library index
+doc-bridge --backend feishu list --container drive --depth 2        # personal Drive folder/file index
 doc-bridge --backend feishu push ./notes/design.md --container my_library --target-path "Design Doc"
+doc-bridge --backend feishu pull "https://xxx.feishu.cn/docx/<id>" --out ./notes/feishu.md --download-assets --track --with-frontmatter
 doc-bridge --backend feishu outline <doc_id>
 doc-bridge --backend feishu patch str_replace --doc-id <doc_id> --pattern "old" --markdown "new" --rebase-cas
 ```

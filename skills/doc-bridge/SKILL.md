@@ -15,7 +15,9 @@ Choose the mode by **who owns the document (SSOT)**:
 
 | Mode | When to use | Primary Tool / CLI |
 | :--- | :--- | :--- |
-| **Mode A: Full CAS Sync** | Local Markdown is the SSOT (docs, reports, drafts pushed to SiYuan/Feishu) | `doc_sync` / `doc-bridge push` |
+| **Mode A: Full CAS Sync** | Local Markdown is the SSOT (push local `.md` → SiYuan/Feishu) | `doc_sync` / `doc-bridge push` |
+| **Reverse Pull** | Pull a SiYuan/Feishu doc (or URL) into local Markdown (with reverse CAS, asset download, `--track`) | `doc_pull` / `doc-bridge pull` |
+| **Index / Browse** | Inspect file/doc name trees (Feishu `my_library` / `drive` / Wiki, SiYuan notebooks) | `doc_search(kind="index")` / `doc-bridge list` |
 | **Mode B: Incremental Patch** | Remote platform is the primary editor, OR Mode A returned `conflict` / `untracked` | `doc_outline` → `doc_read` → `doc_patch` |
 
 ---

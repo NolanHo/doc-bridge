@@ -27,8 +27,8 @@ func TestMCPProtocolAndSchemaBudget(t *testing.T) {
 	if len(Tools()) != 8 {
 		t.Fatalf("expected 8 unified tools, got %d", len(Tools()))
 	}
-	if len(rawTools) > 6200 {
-		t.Fatalf("MCP tool schema too bloated (%d bytes > 6200 bytes)", len(rawTools))
+	if len(rawTools) > 8000 {
+		t.Fatalf("MCP tool schema too bloated (%d bytes > 8000 bytes)", len(rawTools))
 	}
 
 	// Verify stdio initialize + tools/list + ping + notification handling

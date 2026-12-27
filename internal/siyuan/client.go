@@ -423,3 +423,40 @@ func (c *Client) UploadAsset(ctx context.Context, localPath, assetsDirPath strin
 func (c *Client) RemoveFile(ctx context.Context, workspacePath string) error {
 	return c.post(ctx, "/api/file/removeFile", map[string]any{"path": workspacePath}, nil)
 }
+
+// GetFile downloads raw bytes of a file relative to SiYuan workspace root (e.g. `/data/assets/foo.png`).
+func (c *Client) GetFile(ctx context.Context, workspacePath string) ([]byte, error) {
+	body, err := json.Marshal(map[string]any{"path": workspacePath})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/file/getFile", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Token "+c.Token)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, &APIError{Endpoint: "/api/file/getFile", Code: -1, Message: err.Error()}
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, &APIError{Endpoint: "/api/file/getFile", Code: resp.StatusCode, Message: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+	}
+	// SiYuan returns HTTP 200 with JSON {"code":404,...} if the file does not exist.
+	if resp.Header.Get("Content-Type") == "application/json" || (len(raw) > 0 && raw[0] == '{' && bytes.Contains(raw, []byte(`"code":`))) {
+		var env apiEnvelope
+		if json.Unmarshal(raw, &env) == nil && env.Code != 0 {
+			return nil, &APIError{Endpoint: "/api/file/getFile", Code: env.Code, Message: env.Msg}
+		}
+	}
+	return raw, nil
+}

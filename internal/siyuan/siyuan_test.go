@@ -315,6 +315,45 @@ func TestSiYuanOfflineCASAndPatch(t *testing.T) {
 	}
 }
 
+func TestSiYuanLocalAssetsDirAndNestedBrackets(t *testing.T) {
+	fk := newFakeKernel()
+	srv := httptest.NewServer(fk.handler())
+	defer srv.Close()
+
+	b := NewBackend(srv.URL, "")
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	assetsDir := filepath.Join(dir, "assets")
+	_ = os.MkdirAll(assetsDir, 0o755)
+	_ = os.WriteFile(filepath.Join(assetsDir, "from-feishu.png"), []byte("\x89PNGlocal-asset"), 0o600)
+
+	md := filepath.Join(dir, "doc.md")
+	content := "![图 1：input[0] -> output[1]](assets/from-feishu.png)\n\n" +
+		"![already remote](assets/remote-only-2026.png)\n"
+	_ = os.WriteFile(md, []byte(content), 0o600)
+
+	r, err := b.SyncMarkdown(ctx, backend.SyncRequest{
+		FilePath: md, Container: "Inbox", TargetPath: "/Test/AssetsFix",
+	})
+	if err != nil || r.Status != "created" {
+		t.Fatalf("sync failed: %+v err=%v", r, err)
+	}
+	if len(fk.uploads) != 1 || fk.uploads[0] != "from-feishu.png" {
+		t.Fatalf("expected local assets/from-feishu.png to upload once, got uploads=%v", fk.uploads)
+	}
+	_, remoteMD, err := b.readCanonicalRemoteMD(ctx, r.DocID)
+	if err != nil {
+		t.Fatalf("read remote md: %v", err)
+	}
+	if !strings.Contains(remoteMD, "![图 1：input[0] -> output[1]](assets/up-from-feishu.png)") {
+		t.Fatalf("expected rewritten nested-bracket image, got: %s", remoteMD)
+	}
+	if !strings.Contains(remoteMD, "![already remote](assets/remote-only-2026.png)") {
+		t.Fatalf("expected remote-only asset link preserved, got: %s", remoteMD)
+	}
+}
+
 func TestLiveSiYuanE2E(t *testing.T) {
 	apiURL := os.Getenv("SIYUAN_API_URL")
 	nb := os.Getenv("SIYUAN_TEST_NOTEBOOK")

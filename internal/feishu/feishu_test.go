@@ -127,6 +127,20 @@ func (f *fakeLarkRunner) Run(_ context.Context, stdin string, args ...string) ([
 				},
 			},
 		})
+	case "docs +media-download":
+		outPath := flagVal("--output")
+		tok := flagVal("--token")
+		if strings.Contains(outPath, "protected-dir") {
+			return nil, fmt.Errorf(`lark-cli docs +media-download failed: unsafe output path: "%s" is protected by the built-in denylist`, outPath)
+		}
+		saved := outPath + ".png"
+		if err := os.WriteFile(saved, []byte("\x89PNG-"+tok), 0o644); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{
+			"ok":   true,
+			"data": map[string]any{"file_path": saved},
+		})
 	}
 	return nil, fmt.Errorf("unexpected lark-cli call: %v", args)
 }
@@ -256,6 +270,55 @@ func TestFeishuOfflineCASAndPatch(t *testing.T) {
 	rBack, err := b.SyncMarkdown(ctx, backend.SyncRequest{FilePath: pulled, DocID: r1.DocID})
 	if err != nil || rBack.Status != "updated" {
 		t.Fatalf("feishu push back after tracked pull failed: %+v err=%v", rBack, err)
+	}
+}
+
+func TestFeishuPullMediaURLsWhiteboardAndDenylistFallback(t *testing.T) {
+	runner := &fakeLarkRunner{
+		docID:    "doxcnMedia01",
+		title:    "Media Demo",
+		revision: 1,
+		markdown: "![alt with [nested] brackets](https://feishu.cn/file/ImgTok01)\n\n" +
+			"![dup](https://example.feishu.cn/file/ImgTok01)\n\n" +
+			"<whiteboard token=\"WbTok01\"></whiteboard>\n",
+	}
+	dir := t.TempDir()
+	protectedDir := filepath.Join(dir, "protected-dir")
+	ledger := cas.NewLedger(filepath.Join(dir, "state.json"))
+	b := NewBackendWithDeps(&Client{Runner: runner, Identity: "user"}, ledger)
+	ctx := context.Background()
+
+	outMD := filepath.Join(protectedDir, "note.md")
+	res, err := b.PullMarkdown(ctx, backend.PullRequest{
+		DocID:          runner.docID,
+		OutPath:        outMD,
+		DownloadAssets: true,
+	})
+	if err != nil {
+		t.Fatalf("pull with media failed: %v", err)
+	}
+	if len(res.DownloadedAssets) != 2 {
+		t.Fatalf("expected 2 deduplicated assets (1 img + 1 wb), got %d: %+v", len(res.DownloadedAssets), res.DownloadedAssets)
+	}
+	raw, err := os.ReadFile(outMD)
+	if err != nil {
+		t.Fatalf("read pulled md: %v", err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "</whiteboard>") {
+		t.Fatalf("stray </whiteboard> closing tag remained: %s", text)
+	}
+	if strings.Contains(text, "feishu.cn/file/") {
+		t.Fatalf("unrewritten feishu file URL remained: %s", text)
+	}
+	if !strings.Contains(text, "![alt with [nested] brackets](assets/ImgTok01.png)") {
+		t.Fatalf("expected rewritten markdown image preserving nested brackets, got: %s", text)
+	}
+	if !strings.Contains(text, "![whiteboard](assets/WbTok01.png)") {
+		t.Fatalf("expected rewritten whiteboard image, got: %s", text)
+	}
+	if _, err := os.Stat(filepath.Join(protectedDir, "assets", "ImgTok01.png")); err != nil {
+		t.Fatalf("expected denylist fallback to copy ImgTok01.png into protectedDir/assets: %v", err)
 	}
 }
 

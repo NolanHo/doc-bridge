@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	feishuImgTagRe        = regexp.MustCompile(`<img\b[^>]*\btoken="([^"]+)"[^>]*/?>`)
-	feishuWhiteboardTagRe = regexp.MustCompile(`<whiteboard\b[^>]*\btoken="([^"]+)"[^>]*/?>`)
+	feishuImgTagRe        = regexp.MustCompile(`<(?:img|image)\b[^>]*\btoken="([^"]+)"[^>]*(?:/>|>\s*</(?:img|image)>)`)
+	feishuWhiteboardTagRe = regexp.MustCompile(`<whiteboard\b[^>]*\btoken="([^"]+)"[^>]*(?:/>|>\s*</whiteboard>)`)
+	feishuFileURLRe       = regexp.MustCompile(`https://(?:[a-zA-Z0-9.-]+\.)?(?:feishu\.cn|larksuite\.com|larkoffice\.com)/file/([A-Za-z0-9_-]+)`)
 	feishuDigitsRe        = regexp.MustCompile(`^\d{10,}$`)
 )
 
@@ -341,6 +342,46 @@ func (b *Backend) downloadFeishuMedia(
 ) (string, []backend.UploadedAsset, error) {
 	var downloaded []backend.UploadedAsset
 	var dlErr error
+	cache := map[string]string{} // "mediaType:token" -> relative path
+
+	fetchOne := func(tok, mediaType string) (string, bool) {
+		key := mediaType + ":" + tok
+		if rel, ok := cache[key]; ok {
+			return rel, true
+		}
+		targetBase := filepath.Join(assetsDir, tok)
+		if dryRun {
+			downloaded = append(downloaded, backend.UploadedAsset{Local: targetBase, Remote: tok})
+			rel, err := filepath.Rel(outDir, targetBase)
+			if err != nil {
+				rel = targetBase
+			}
+			rel = filepath.ToSlash(rel)
+			cache[key] = rel
+			return rel, true
+		}
+		if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+			dlErr = err
+			return "", false
+		}
+		saved, err := b.Client.DownloadMedia(ctx, tok, mediaType, targetBase)
+		if err != nil {
+			dlErr = err
+			return "", false
+		}
+		hash := ""
+		if raw, rerr := os.ReadFile(saved); rerr == nil && len(raw) > 0 {
+			hash = cas.SHA256Bytes(raw)[:12]
+		}
+		rel, rerr := filepath.Rel(outDir, saved)
+		if rerr != nil {
+			rel = saved
+		}
+		rel = filepath.ToSlash(rel)
+		cache[key] = rel
+		downloaded = append(downloaded, backend.UploadedAsset{Local: saved, Remote: tok, SHA256: hash})
+		return rel, true
+	}
 
 	replaceTag := func(re *regexp.Regexp, mediaType, altPrefix string, text string) string {
 		return re.ReplaceAllStringFunc(text, func(full string) string {
@@ -351,37 +392,31 @@ func (b *Backend) downloadFeishuMedia(
 			if len(m) < 2 {
 				return full
 			}
-			tok := m[1]
-			targetBase := filepath.Join(assetsDir, tok)
-			if dryRun {
-				downloaded = append(downloaded, backend.UploadedAsset{Local: targetBase, Remote: tok})
-				rel, _ := filepath.Rel(outDir, targetBase)
-				return fmt.Sprintf("![%s](%s)", altPrefix, filepath.ToSlash(rel))
-			}
-			if err := os.MkdirAll(assetsDir, 0o755); err != nil {
-				dlErr = err
+			rel, ok := fetchOne(m[1], mediaType)
+			if !ok {
 				return full
 			}
-			saved, err := b.Client.DownloadMedia(ctx, tok, mediaType, targetBase)
-			if err != nil {
-				dlErr = err
-				return full
-			}
-			hash := ""
-			if raw, rerr := os.ReadFile(saved); rerr == nil {
-				hash = cas.SHA256Bytes(raw)[:12]
-			}
-			rel, rerr := filepath.Rel(outDir, saved)
-			if rerr != nil {
-				rel = saved
-			}
-			downloaded = append(downloaded, backend.UploadedAsset{Local: saved, Remote: tok, SHA256: hash})
-			return fmt.Sprintf("![%s](%s)", altPrefix, filepath.ToSlash(rel))
+			return fmt.Sprintf("![%s](%s)", altPrefix, rel)
 		})
 	}
 
 	out := replaceTag(feishuImgTagRe, "media", "image", mdText)
 	out = replaceTag(feishuWhiteboardTagRe, "whiteboard", "whiteboard", out)
+	// lark-cli docs +fetch renders embedded images as ![alt](https://feishu.cn/file/<token>).
+	out = feishuFileURLRe.ReplaceAllStringFunc(out, func(full string) string {
+		if dlErr != nil {
+			return full
+		}
+		m := feishuFileURLRe.FindStringSubmatch(full)
+		if len(m) < 2 {
+			return full
+		}
+		rel, ok := fetchOne(m[1], "media")
+		if !ok {
+			return full
+		}
+		return rel
+	})
 	return out, downloaded, dlErr
 }
 

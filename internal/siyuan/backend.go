@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +14,89 @@ import (
 	"github.com/NolanHo/doc-bridge/internal/cas"
 )
 
-var mdImageRe = regexp.MustCompile(`!\[([^\]]*)\]\(([^)\s]+)(\s+"[^"]*")?\)`)
+// replaceMarkdownImages scans Markdown image syntax `![alt](target "optional title")`
+// while safely balancing nested `[...]` brackets inside alt text (e.g. OCR captions).
+func replaceMarkdownImages(md string, fn func(alt, target, titlePart, full string) string) string {
+	var sb strings.Builder
+	sb.Grow(len(md))
+	n := len(md)
+	i := 0
+	for i < n {
+		if md[i] != '!' || i+1 >= n || md[i+1] != '[' {
+			sb.WriteByte(md[i])
+			i++
+			continue
+		}
+		// Find matching closing `]` on the same line, supporting nested `[...]`.
+		depth := 1
+		j := i + 2
+		for j < n && md[j] != '\n' && depth > 0 {
+			if md[j] == '\\' && j+1 < n {
+				j += 2
+				continue
+			}
+			if md[j] == '[' {
+				depth++
+			} else if md[j] == ']' {
+				depth--
+				if depth == 0 {
+					break
+				}
+			}
+			j++
+		}
+		if depth != 0 || j+1 >= n || md[j+1] != '(' {
+			sb.WriteByte(md[i])
+			i++
+			continue
+		}
+		alt := md[i+2 : j]
+		// Parse `(target)` or `(target "title")` on the same line.
+		k := j + 2
+		for k < n && md[k] != '\n' && md[k] != ')' && md[k] != ' ' && md[k] != '\t' {
+			k++
+		}
+		target := md[j+2 : k]
+		if target == "" || k >= n {
+			sb.WriteByte(md[i])
+			i++
+			continue
+		}
+		titleStart := k
+		endParen := -1
+		if md[k] == ')' {
+			endParen = k
+		} else if md[k] == ' ' || md[k] == '\t' {
+			p := k
+			for p < n && (md[p] == ' ' || md[p] == '\t') {
+				p++
+			}
+			if p < n && md[p] == '"' {
+				p++
+				for p < n && md[p] != '\n' && md[p] != '"' {
+					if md[p] == '\\' && p+1 < n {
+						p += 2
+						continue
+					}
+					p++
+				}
+				if p < n && md[p] == '"' && p+1 < n && md[p+1] == ')' {
+					endParen = p + 1
+				}
+			}
+		}
+		if endParen < 0 {
+			sb.WriteByte(md[i])
+			i++
+			continue
+		}
+		titlePart := md[titleStart:endParen]
+		full := md[i : endParen+1]
+		sb.WriteString(fn(alt, target, titlePart, full))
+		i = endParen + 1
+	}
+	return sb.String()
+}
 
 // Backend implements backend.Backend for SiYuan Note.
 type Backend struct {
@@ -825,19 +906,13 @@ func (b *Backend) rewriteAndUploadAssets(
 	var uploaded []backend.UploadedAsset
 	var uploadErr error
 
-	rewritten := mdImageRe.ReplaceAllStringFunc(mdText, func(full string) string {
+	rewritten := replaceMarkdownImages(mdText, func(alt, target, titlePart, full string) string {
 		if uploadErr != nil {
 			return full
 		}
-		m := mdImageRe.FindStringSubmatch(full)
-		if len(m) < 4 {
-			return full
-		}
-		alt, target, titlePart := m[1], m[2], m[3]
 		low := strings.ToLower(target)
 		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
-			strings.HasPrefix(low, "data:") || strings.HasPrefix(low, "assets/") ||
-			strings.HasPrefix(low, "/assets/") || strings.HasPrefix(low, "#") {
+			strings.HasPrefix(low, "data:") || strings.HasPrefix(low, "#") {
 			return full
 		}
 		clean := strings.Trim(target, "<>")
@@ -846,6 +921,7 @@ func (b *Backend) rewriteAndUploadAssets(
 		candidate := filepath.Join(baseDir, clean)
 		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
+			// Not present on local disk (e.g., already-uploaded SiYuan assets/... path): keep untouched.
 			return full
 		}
 		raw, err := os.ReadFile(candidate)

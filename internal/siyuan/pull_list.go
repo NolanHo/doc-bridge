@@ -317,15 +317,10 @@ func (b *Backend) downloadRemoteAssets(
 	var downloaded []backend.UploadedAsset
 	var dlErr error
 
-	rewritten := mdImageRe.ReplaceAllStringFunc(mdText, func(full string) string {
+	rewritten := replaceMarkdownImages(mdText, func(alt, target, titlePart, full string) string {
 		if dlErr != nil {
 			return full
 		}
-		m := mdImageRe.FindStringSubmatch(full)
-		if len(m) < 4 {
-			return full
-		}
-		alt, target, titlePart := m[1], m[2], m[3]
 		clean := strings.Trim(target, "<>")
 		clean, _, _ = strings.Cut(clean, "#")
 		clean, _, _ = strings.Cut(clean, "?")
